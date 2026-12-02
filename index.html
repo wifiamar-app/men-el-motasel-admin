@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>لوحة إدارة مين المتصل؟</title>
+<style>
+  :root { --navy:#0B3D5C; --teal:#12A38A; --bg:#f5f7f9; --err:#B3261E; }
+  * { box-sizing: border-box; font-family: Tahoma, Arial, sans-serif; }
+  body { margin:0; background:var(--bg); color:#222; }
+  header { background:var(--navy); color:#fff; padding:12px 20px; display:flex; justify-content:space-between; align-items:center; }
+  header h1 { font-size:18px; margin:0; }
+  main { max-width:1000px; margin:20px auto; padding:0 16px; }
+  .card { background:#fff; border-radius:10px; padding:16px; margin-bottom:14px; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  .tabs { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; }
+  .tabs button { border:1px solid var(--navy); background:#fff; color:var(--navy); border-radius:20px; padding:6px 14px; cursor:pointer; }
+  .tabs button.active { background:var(--navy); color:#fff; }
+  button { cursor:pointer; border:none; border-radius:6px; padding:8px 14px; background:var(--navy); color:#fff; }
+  button.sec { background:var(--teal); }
+  button.danger { background:var(--err); }
+  button.plain { background:#eee; color:#333; }
+  input, select { padding:8px; border:1px solid #ccc; border-radius:6px; width:100%; margin:4px 0; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { padding:8px; border-bottom:1px solid #eee; text-align:right; }
+  .stat { display:inline-block; background:#eef6fa; border-radius:8px; padding:10px 16px; margin:4px; text-align:center; min-width:110px; }
+  .stat b { display:block; font-size:22px; color:var(--navy); }
+  .muted { color:#777; font-size:12px; }
+  .err { color:var(--err); font-size:13px; }
+  #login { max-width:360px; margin:80px auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>مين المتصل؟ - لوحة الإدارة</h1>
+  <span id="who"></span>
+</header>
+<main>
+  <div id="login" class="card">
+    <h3>تسجيل دخول المشرفين</h3>
+    <input id="email" type="email" placeholder="البريد الإلكتروني">
+    <input id="pass" type="password" placeholder="كلمة المرور">
+    <button onclick="login()">دخول</button>
+    <p class="err" id="loginErr"></p>
+    <p class="muted">الدخول للمشرفين المعتمدين فقط. كل إجراء يُسجَّل في سجل النشاط.</p>
+  </div>
+  <div id="app" style="display:none">
+    <div class="tabs" id="tabs"></div>
+    <div id="content"></div>
+  </div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+const SUPA_URL = window.SUPABASE_URL || "https://rvxrwbwntvzihbwxyazf.supabase.co";
+const SUPA_KEY = window.SUPABASE_KEY || "sb_publishable_vPx628yCN92MMSA_j3V_IA_Ef58Ff_B";
+const sb = supabase.createClient(SUPA_URL, SUPA_KEY);
+let role = null;
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt = t => t ? new Date(t).toLocaleString("ar-EG") : "";
+
+async function login() {
+  const { error } = await sb.auth.signInWithPassword({ email: email.value.trim(), password: pass.value });
+  if (error) { loginErr.textContent = "بيانات الدخول غير صحيحة."; return; }
+  boot();
+}
+async function boot() {
+  const { data: me } = await sb.rpc("admin_me");
+  if (!me) { loginErr.textContent = "هذا الحساب ليس مشرفًا."; await sb.auth.signOut(); return; }
+  role = me.role;
+  document.getElementById("login").style.display = "none";
+  document.getElementById("app").style.display = "block";
+  who.textContent = "الدور: " + roleName(role) + " | ";
+  const out = document.createElement("button"); out.className = "plain"; out.textContent = "خروج";
+  out.onclick = async () => { await sb.auth.signOut(); location.reload(); };
+  who.appendChild(out);
+  buildTabs(); show("stats");
+}
+const roleName = r => ({super_admin:"مشرف عام", moderator:"مشرف محتوى", support:"دعم", analyst:"محلل"})[r] || r;
+
+const TABS = [
+  ["stats","الإحصائيات", ["super_admin","moderator","support","analyst"]],
+  ["reports","البلاغات", ["super_admin","moderator"]],
+  ["removals","طلبات الإزالة", ["super_admin","support"]],
+  ["appeals","الاعتراضات", ["super_admin","moderator"]],
+  ["social","الحسابات الاجتماعية", ["super_admin","moderator"]],
+  ["categories","التصنيفات", ["super_admin"]],
+  ["users","المستخدمون المخالفون", ["super_admin"]],
+  ["audit","سجل النشاط", ["super_admin"]]
+];
+function buildTabs() {
+  tabs.innerHTML = "";
+  TABS.filter(t => t[2].includes(role)).forEach(t => {
+    const b = document.createElement("button");
+    b.textContent = t[1]; b.onclick = () => show(t[0], b);
+    tabs.appendChild(b);
+  });
+}
+async function show(tab, btn) {
+  [...tabs.children].forEach(b => b.classList.remove("active"));
+  if (btn) btn.classList.add("active"); else tabs.children[0]?.classList.add("active");
+  content.innerHTML = "<div class='card'>جارٍ التحميل...</div>";
+  await ({stats, reports, removals, appeals, social, categories, users, audit})[tab]();
+}
+
+async function stats() {
+  const { data, error } = await sb.rpc("admin_stats");
+  if (error) return content.innerHTML = `<div class='card err'>${esc(error.message)}</div>`;
+  const names = {numbers:"الأرقام المسجلة", aliases:"الأسماء المساهمة", reports_total:"إجمالي البلاغات",
+    reports_pending:"بلاغات قيد المراجعة", reports_approved:"بلاغات معتمدة", reports_rejected:"بلاغات مرفوضة",
+    removals_open:"طلبات إزالة مفتوحة", appeals_open:"اعتراضات مفتوحة", social_pending:"حسابات بانتظار التحقق",
+    searches:"عمليات البحث", contributors:"المساهمون", blocked_users:"مستخدمون محظورون"};
+  content.innerHTML = "<div class='card'>" + Object.entries(names).map(([k,v]) =>
+    `<div class='stat'><b>${data[k] ?? 0}</b>${v}</div>`).join("") + "</div>";
+}
+
+async function reports(status = "pending") {
+  const { data } = await sb.rpc("admin_list_reports", { p_status: status });
+  content.innerHTML = `<div class='card'><h3>البلاغات (${status})</h3>
+    <select onchange="reports(this.value)">
+      ${["pending","approved","rejected"].map(s => `<option ${s===status?"selected":""}>${s}</option>`).join("")}
+    </select>
+    <table><tr><th>الرقم</th><th>التصنيف</th><th>ملاحظة</th><th>التاريخ</th><th></th></tr>
+    ${(data||[]).map(r => `<tr><td>${esc(r.number)}</td><td>${esc(r.category)}</td><td>${esc(r.note||"")}</td><td>${fmt(r.created_at)}</td>
+      <td><button class='sec' onclick="rpc('admin_set_report_status',{p_id:${r.id},p_status:'approved'}).then(()=>reports('${status}'))">اعتماد</button>
+      <button class='danger' onclick="rpc('admin_set_report_status',{p_id:${r.id},p_status:'rejected'}).then(()=>reports('${status}'))">رفض</button></td></tr>`).join("")}
+    </table></div>`;
+}
+
+async function removals(status = "open") {
+  const { data } = await sb.rpc("admin_list_removals", { p_status: status });
+  content.innerHTML = `<div class='card'><h3>طلبات الإزالة (${status})</h3>
+    <select onchange="removals(this.value)">
+      ${["open","done","rejected"].map(s => `<option ${s===status?"selected":""}>${s}</option>`).join("")}
+    </select>
+    <table><tr><th>الرقم</th><th>السبب</th><th>التاريخ</th><th></th></tr>
+    ${(data||[]).map(r => `<tr><td>${esc(r.number)}</td><td>${esc(r.reason)}</td><td>${fmt(r.created_at)}</td>
+      <td><button class='sec' onclick="rpc('admin_set_removal_status',{p_id:${r.id},p_status:'done',p_remove_data:true}).then(()=>removals('${status}'))">إزالة البيانات وإنهاء</button>
+      <button class='plain' onclick="rpc('admin_set_removal_status',{p_id:${r.id},p_status:'done',p_remove_data:false}).then(()=>removals('${status}'))">إنهاء فقط</button>
+      <button class='danger' onclick="rpc('admin_set_removal_status',{p_id:${r.id},p_status:'rejected'}).then(()=>removals('${status}'))">رفض</button></td></tr>`).join("")}
+    </table></div>`;
+}
+
+async function appeals(status = "open") {
+  const { data } = await sb.rpc("admin_list_appeals", { p_status: status });
+  content.innerHTML = `<div class='card'><h3>الاعتراضات على التصنيفات (${status})</h3>
+    <select onchange="appeals(this.value)">
+      ${["open","done","rejected"].map(s => `<option ${s===status?"selected":""}>${s}</option>`).join("")}
+    </select>
+    <table><tr><th>الرقم</th><th>سبب الاعتراض</th><th>التاريخ</th><th></th></tr>
+    ${(data||[]).map(r => `<tr><td>${esc(r.number)}</td><td>${esc(r.reason)}</td><td>${fmt(r.created_at)}</td>
+      <td><button class='sec' onclick="rpc('admin_set_appeal_status',{p_id:${r.id},p_status:'done'}).then(()=>appeals('${status}'))">تمت المعالجة</button>
+      <button class='danger' onclick="rpc('admin_set_appeal_status',{p_id:${r.id},p_status:'rejected'}).then(()=>appeals('${status}'))">رفض</button></td></tr>`).join("")}
+    </table></div>`;
+}
+
+async function social(status = "unverified") {
+  const { data } = await sb.rpc("admin_list_social", { p_status: status });
+  content.innerHTML = `<div class='card'><h3>الحسابات الاجتماعية (${status})</h3>
+    <select onchange="social(this.value)">
+      ${["unverified","verified","rejected"].map(s => `<option ${s===status?"selected":""}>${s}</option>`).join("")}
+    </select>
+    <table><tr><th>الرقم</th><th>المنصة</th><th>الرابط</th><th>التاريخ</th><th></th></tr>
+    ${(data||[]).map(r => `<tr><td>${esc(r.number)}</td><td>${esc(r.platform)}</td><td><a href='${esc(r.url)}' target='_blank' rel='noopener'>${esc(r.url)}</a></td><td>${fmt(r.created_at)}</td>
+      <td><button class='sec' onclick="rpc('admin_set_social_status',{p_id:${r.id},p_status:'verified'}).then(()=>social('${status}'))">توثيق</button>
+      <button class='danger' onclick="rpc('admin_set_social_status',{p_id:${r.id},p_status:'rejected'}).then(()=>social('${status}'))">رفض</button></td></tr>`).join("")}
+    </table></div>`;
+}
+
+async function categories() {
+  content.innerHTML = `<div class='card'><h3>إضافة تصنيف جديد</h3>
+    <input id='catKey' placeholder='المفتاح (حروف إنجليزية صغيرة مثل charity)'>
+    <input id='catLabel' placeholder='الاسم بالعربية'>
+    <button onclick="rpc('admin_add_category',{p_key:catKey.value.trim(),p_label:catLabel.value.trim()}).then(r=>catMsg.textContent=r.error?r.error.message:'تمت الإضافة')">إضافة</button>
+    <p class='err' id='catMsg'></p></div>`;
+}
+
+async function users() {
+  content.innerHTML = `<div class='card'><h3>حظر مستخدم مخالف</h3>
+    <p class='muted'>المحظور يمنع من المساهمة (أسماء/بلاغات/طلبات) ولا يمنع من القراءة. معرّف المستخدم يظهر في سجل النشاط.</p>
+    <input id='blockId' placeholder='معرّف المستخدم (UUID)'>
+    <input id='blockReason' placeholder='السبب'>
+    <button class='danger' onclick="rpc('admin_block_user',{p_user:blockId.value.trim(),p_reason:blockReason.value.trim()}).then(r=>blockMsg.textContent=r.error?r.error.message:'تم الحظر')">حظر</button>
+    <p class='err' id='blockMsg'></p></div>`;
+}
+
+async function audit() {
+  const { data } = await sb.rpc("admin_audit", { p_limit: 200 });
+  content.innerHTML = `<div class='card'><h3>سجل نشاط المشرفين</h3>
+    <table><tr><th>الإجراء</th><th>المشرف</th><th>التفاصيل</th><th>التاريخ</th></tr>
+    ${(data||[]).map(r => `<tr><td>${esc(r.action)}</td><td class='muted'>${esc(r.admin_id.slice(0,8))}...</td><td class='muted'>${esc(JSON.stringify(r.details))}</td><td>${fmt(r.created_at)}</td></tr>`).join("")}
+    </table></div>`;
+}
+
+async function rpc(name, args) { return await sb.rpc(name, args); }
+sb.auth.getSession().then(({ data }) => { if (data.session) boot(); });
+</script>
+</body>
+</html>
